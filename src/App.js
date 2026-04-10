@@ -1,4 +1,6 @@
 import { useMemo, useState, useEffect } from 'react';
+import ModulesPage from './ModulesPage';
+import ClassesPage from './ClassesPage';
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf';
 import {
   Chart as ChartJS,
@@ -7,15 +9,16 @@ import {
   PointElement,
   LineElement,
   BarElement,
+  ArcElement,
   Title,
   Tooltip,
   Legend,
 } from 'chart.js';
-import { Line, Bar } from 'react-chartjs-2';
+import { Line, Bar, Pie } from 'react-chartjs-2';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = `//cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjsLib.version}/pdf.worker.min.js`;
 
-ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, BarElement, Title, Tooltip, Legend);
+ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, BarElement, ArcElement, Title, Tooltip, Legend);
 
 const positiveWords = ['great', 'good', 'clear', 'helpful', 'strong', 'positive', 'encouraging'];
 const negativeWords = ['slow', 'confusing', 'bad', 'unclear', 'hard', 'boring', 'weak'];
@@ -33,8 +36,18 @@ function App() {
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [activeSection, setActiveSection] = useState('notes');
+  const [showClassesPage, setShowClassesPage] = useState(false);
+  const [selectedClass, setSelectedClass] = useState(null);
+  const [showModulesPage, setShowModulesPage] = useState(false);
+  const [selectedModule, setSelectedModule] = useState(null);
+
+  // Per-module state (for demo, using same structure for each module)
+  const [modulesData, setModulesData] = useState([
+    {}, {}, {}, {}, {}
+  ]);
 
   const [notesText, setNotesText] = useState('');
+  const [savedNotes, setSavedNotes] = useState([]);
   const [analysis, setAnalysis] = useState({
     score: 0,
     wordCount: 0,
@@ -54,6 +67,8 @@ function App() {
   const [backendFeedbacks, setBackendFeedbacks] = useState([]);
   const [engagementError, setEngagementError] = useState('');
   const [loginError, setLoginError] = useState('');
+  const [feedbackFilterClass, setFeedbackFilterClass] = useState('');
+  const [feedbackFilterModule, setFeedbackFilterModule] = useState('');
 
   const processedFeedbacks = useMemo(() => {
     return backendFeedbacks.map(fb => {
@@ -63,12 +78,22 @@ function App() {
       const keywords = Array.from(new Set(tokens.filter((word) => positiveWords.includes(word) || negativeWords.includes(word) || ['pace', 'clear', 'confusing', 'fast', 'slow', 'support'].includes(word)))).slice(0, 5);
       const sentiment = sentimentScore > 55 ? 'positive' : sentimentScore < 45 ? 'negative' : 'neutral';
       const importance = 1;
-      return { text: raw, sentiment, sentimentScore, keywords, importance };
+      return { 
+        text: raw, 
+        sentiment, 
+        sentimentScore, 
+        keywords, 
+        importance,
+        class: fb.class,
+        module: fb.module,
+        username: fb.username,
+        timestamp: fb.timestamp
+      };
     });
   }, [backendFeedbacks]);
 
   useEffect(() => {
-    fetch('http://localhost:3001/students')
+    fetch('http://localhost:3002/students')
       .then(res => res.json())
       .then(data => {
         const studentArray = Object.entries(data).map(([usn, info]) => ({
@@ -82,7 +107,7 @@ function App() {
       })
       .catch(err => console.error('Error fetching students:', err));
 
-    fetch('http://localhost:3001/feedbacks')
+    fetch('http://localhost:3002/feedbacks')
       .then(res => res.json())
       .then(data => setBackendFeedbacks(data))
       .catch(err => console.error('Error fetching feedbacks:', err));
@@ -100,10 +125,16 @@ function App() {
     return Math.round(total / students.length);
   }, [students]);
   const feedbackScore = useMemo(() => {
-    if (!processedFeedbacks.length) return 72;
-    const total = processedFeedbacks.reduce((sum, item) => sum + (item.importance * item.sentimentScore), 0);
-    return Math.round(Math.min(100, Math.max(40, total / processedFeedbacks.length)));
-  }, [processedFeedbacks]);
+    const currentFeedbacks = processedFeedbacks.filter(item => {
+      const classMatch = !feedbackFilterClass || item.class === feedbackFilterClass;
+      const moduleMatch = !feedbackFilterModule || item.module === feedbackFilterModule;
+      return classMatch && moduleMatch;
+    });
+    
+    if (!currentFeedbacks.length) return 72;
+    const total = currentFeedbacks.reduce((sum, item) => sum + (item.importance * item.sentimentScore), 0);
+    return Math.round(Math.min(100, Math.max(40, total / currentFeedbacks.length)));
+  }, [processedFeedbacks, feedbackFilterClass, feedbackFilterModule]);
 
   const overallScore = Math.round((contentScore * 0.35 + engagementScore * 0.35 + feedbackScore * 0.3) || 65);
 
@@ -121,13 +152,14 @@ function App() {
     ],
   };
 
-  const barChartData = {
+  const pieChartData = {
     labels: ['Content', 'Engagement', 'Feedback'],
     datasets: [
       {
-        label: 'Score Breakdown',
         data: [contentScore, engagementScore, feedbackScore],
         backgroundColor: ['#6d7cff', '#4bc0c0', '#ff9f40'],
+        borderWidth: 2,
+        borderColor: '#ffffff',
       },
     ],
   };
@@ -148,7 +180,7 @@ function App() {
     }
     setLoginError('');
     setLoggedIn(true);
-    setActiveSection('notes');
+    setShowClassesPage(true);
   }
 
   async function handleFileUpload(event) {
@@ -242,7 +274,7 @@ function App() {
     setEngagementForm({ student: '', attendance: '85', quiz: '80', feedback: 'Active' });
 
     // Send to backend
-    fetch('http://localhost:3001/students', {
+    fetch('http://localhost:3002/students', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: newStudent.label, attendance: newStudent.attendance })
@@ -268,21 +300,36 @@ function App() {
               onChange={(event) => setNotesText(event.target.value)}
             />
           </div>
-          <button className="primary-btn" onClick={analyzeNotes}>
-            Analyze
-          </button>
+          <div style={{ display: 'flex', gap: '1rem' }}>
+            <button className="primary-btn" onClick={analyzeNotes}>
+              Analyze
+            </button>
+            <button className="primary-btn" onClick={() => {
+              if (notesText.trim()) {
+                setSavedNotes([...savedNotes, {
+                  id: Date.now(),
+                  content: notesText,
+                  timestamp: new Date().toLocaleString(),
+                  class: selectedClass,
+                  module: selectedModule !== null ? selectedModule + 1 : null
+                }]);
+              }
+            }}>
+              Save Notes
+            </button>
+          </div>
           {uploadMessage && <p className="hint-text">{uploadMessage}</p>}
         </div>
 
         <div className="card stat-card">
+          <h3>Saved Notes</h3>
+          <div className="metric-value">{savedNotes.length}</div>
+          <p className="subtle">Total notes saved for this class.</p>
+        </div>
+        <div className="card stat-card">
           <h3>Content Score</h3>
           <div className="metric-value">{analysis.score}</div>
           <p className="subtle">A dynamic score based on clarity, length, and sentence structure.</p>
-        </div>
-        <div className="card stat-card">
-          <h3>Word Count</h3>
-          <div className="metric-value">{analysis.wordCount}</div>
-          <p className="subtle">Total words analyzed from your notes.</p>
         </div>
         <div className="card stat-card">
           <h3>Readability</h3>
@@ -399,6 +446,23 @@ function App() {
   }
 
   function renderFeedbackSection() {
+    // Filter feedbacks by class and module
+    const filteredFeedbacks = processedFeedbacks.filter(item => {
+      const classMatch = !feedbackFilterClass || item.class === feedbackFilterClass;
+      const moduleMatch = !feedbackFilterModule || item.module === feedbackFilterModule;
+      return classMatch && moduleMatch;
+    });
+
+    // Calculate metrics for filtered feedbacks
+    const totalEntries = filteredFeedbacks.length;
+    const positiveCount = filteredFeedbacks.filter((item) => item.sentiment === 'positive').length;
+    const neutralCount = filteredFeedbacks.filter((item) => item.sentiment === 'neutral').length;
+    const negativeCount = filteredFeedbacks.filter((item) => item.sentiment === 'negative').length;
+
+    // Get unique classes and modules from feedbacks
+    const availableClasses = [...new Set(processedFeedbacks.map(item => item.class).filter(Boolean))];
+    const availableModules = [...new Set(processedFeedbacks.map(item => item.module).filter(Boolean))];
+
     return (
       <div className="section-grid">
         <div className="card card-full">
@@ -410,33 +474,67 @@ function App() {
         </div>
 
         <div className="card card-full">
+          <h3>Filter by Class & Module</h3>
+          <div style={{ display: 'flex', gap: '1rem', marginBottom: '1rem' }}>
+            <label>
+              Class:
+              <select 
+                value={feedbackFilterClass} 
+                onChange={(e) => setFeedbackFilterClass(e.target.value)}
+                style={{ marginLeft: '0.5rem' }}
+              >
+                <option value="">All Classes</option>
+                {availableClasses.map(cls => (
+                  <option key={cls} value={cls}>{cls}</option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Module:
+              <select 
+                value={feedbackFilterModule} 
+                onChange={(e) => setFeedbackFilterModule(e.target.value)}
+                style={{ marginLeft: '0.5rem' }}
+              >
+                <option value="">All Modules</option>
+                {availableModules.map(mod => (
+                  <option key={mod} value={mod}>{mod}</option>
+                ))}
+              </select>
+            </label>
+          </div>
+        </div>
+
+        <div className="card card-full">
           <h3>Feedback summary</h3>
-          {processedFeedbacks.length ? (
+          {totalEntries ? (
             <>
               <div className="summary-metrics">
                 <div className="metric-block small">
                   <span className="label">Total entries</span>
-                  <span className="value">{processedFeedbacks.length}</span>
+                  <span className="value">{totalEntries}</span>
                 </div>
                 <div className="metric-block small">
                   <span className="label">Positive</span>
-                  <span className="value">{processedFeedbacks.filter((item) => item.sentiment === 'positive').length}</span>
+                  <span className="value">{positiveCount}</span>
                 </div>
                 <div className="metric-block small">
                   <span className="label">Neutral</span>
-                  <span className="value">{processedFeedbacks.filter((item) => item.sentiment === 'neutral').length}</span>
+                  <span className="value">{neutralCount}</span>
                 </div>
                 <div className="metric-block small">
                   <span className="label">Negative</span>
-                  <span className="value">{processedFeedbacks.filter((item) => item.sentiment === 'negative').length}</span>
+                  <span className="value">{negativeCount}</span>
                 </div>
               </div>
               <ul className="feedback-list">
-                {processedFeedbacks.map((item, index) => (
+                {filteredFeedbacks.map((item, index) => (
                   <li key={index}>
                     <div className="feedback-text">{item.text}</div>
                     <div className="feedback-meta">
                       <span>{item.sentiment}</span>
+                      <span>Class: {item.class || 'N/A'}</span>
+                      <span>Module: {item.module || 'N/A'}</span>
                       <span>Keywords: {item.keywords.join(', ') || 'none'}</span>
                     </div>
                   </li>
@@ -444,7 +542,7 @@ function App() {
               </ul>
             </>
           ) : (
-            <p className="subtle">No anonymous feedback submitted yet.</p>
+            <p className="subtle">No feedback found for selected filters.</p>
           )}
         </div>
       </div>
@@ -487,8 +585,8 @@ function App() {
           <Line data={lineChartData} options={{ responsive: true, plugins: { legend: { display: false } } }} />
         </div>
         <div className="card chart-card">
-          <h3>Score breakdown</h3>
-          <Bar data={barChartData} options={{ responsive: true, plugins: { legend: { display: false } } }} />
+          <h3>Performance Overview</h3>
+          <Pie data={pieChartData} options={{ responsive: true, plugins: { legend: { position: 'bottom' } } }} />
         </div>
 
         <div className="card suggestions-card">
@@ -502,6 +600,7 @@ function App() {
       </div>
     );
   }
+
 
   if (!loggedIn) {
     return (
@@ -536,6 +635,25 @@ function App() {
     );
   }
 
+  // Show classes page after login
+  if (showClassesPage && selectedClass == null) {
+    return <ClassesPage onSelectClass={(cls) => {
+      setSelectedClass(cls);
+      setShowModulesPage(true);
+    }} />;
+  }
+
+  // After login, show classes page first
+  if (!showClassesPage && selectedClass == null) {
+    setShowClassesPage(true);
+    return null;
+  }
+
+  // Show modules page after class selection
+  if (showModulesPage && selectedModule == null) {
+    return <ModulesPage onSelectModule={(num) => setSelectedModule(num - 1)} />;
+  }
+
   return (
     <div className="page dashboard-page">
       <aside className="sidebar">
@@ -554,6 +672,14 @@ function App() {
             Performance
           </button>
         </nav>
+        <div style={{ margin: '1rem 0' }}>
+          <button className="ghost-btn" style={{ width: '100%' }} onClick={() => { setSelectedModule(null); setShowModulesPage(true); }}>
+            Back to Modules
+          </button>
+          <button className="ghost-btn" style={{ width: '100%' }} onClick={() => { setSelectedModule(null); setSelectedClass(null); setShowModulesPage(false); setShowClassesPage(true); }}>
+            Back to Classes
+          </button>
+        </div>
         <div className="sidebar-footer">
           <div>Welcome, Teacher</div>
           <button className="ghost-btn" onClick={() => setLoggedIn(false)}>
@@ -564,7 +690,7 @@ function App() {
       <main className="content-area">
         <header className="page-header">
           <div>
-            <p className="eyebrow">Dashboard</p>
+            <p className="eyebrow">Class {selectedClass} - Module {selectedModule !== null ? selectedModule + 1 : ''} Dashboard</p>
             <h1>{activeSection === 'notes' ? 'Notes & Analysis' : activeSection === 'engagement' ? 'Engagement Metrics' : activeSection === 'feedback' ? 'Student Feedback' : 'Performance Summary'}</h1>
           </div>
           <div className="header-chip">Live demo prototype</div>
